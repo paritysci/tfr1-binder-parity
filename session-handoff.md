@@ -5,10 +5,33 @@
 **Deadline:** 2026-11-01 23:59 AoE. Track 2/3, ≤20 designs, Claude-selected (upload user-gated).
 
 ## To resume
-1. `./init.sh` (uv sync + smoke gate). `./init.sh --tools` prints shared tool paths.
-2. Read `AGENTS.md`, `docs/PLAN.md`, `configs/target.yaml`; check `feature_list.json` (`active`) +
-   `progress.md`.
-3. Continue the active feature.
+
+**Status: COMPLETE and SUBMITTED.** `v27` was uploaded to Proteinbase by the owner (portal-verified
+20/20, 0 fixes, all Passed), the repo is pushed to `origin/main` (HEAD `d4b09cf`), and the deadline
+(2026-11-01 AoE) is past. There is no active feature to continue; `feature_list.json` is now a
+historical record, not a live queue.
+
+Reopen only for a concrete follow-up, such as wet-lab/assay results coming back, the organizers
+requesting a revision, or the owner starting a new design round. If that happens:
+1. `./init.sh` rebuilds the `uv` Python venv (the package env only). The heavy design/eval stacks were
+   removed in the 2026-11-03 cleanup below, so any actual folding or generation first needs a fresh
+   reinstall of the tool chain (RFdiffusion / Genie3 / BoltzGen / Boltz / Chai) and their weights.
+2. Read `AGENTS.md`, `docs/PLAN.md`, `configs/target.yaml`. Full lineage and methodology live in
+   `progress.md`, `README.md`, and `submissions/tfr1_track2_v27_methodology.md`.
+3. Start from the shipped set: `submissions/tfr1_track2_v27.csv` plus its evidence TSV and the builder
+   scripts under `scripts/v27/`. The whole deliverable stack and its reasoning are documented below.
+
+**Preserved and never to delete:** `.git`, all of `submissions/` (every CSV incl. v27/v25/v24/final,
+the evidence TSVs, the methodology `.md`), `scripts/` (including `scripts/ipsae.py`, which a separate
+pMHC project is actively using), `data/`, `docs/`, `src/`, `results/`, `outputs/`, `configs/`, and the
+licensed JustHISpKa binary + `.lic` (NRC license, gitignored, never stage or commit).
+
+### 2026-11-03 cleanup (disk reclaim, owner-requested)
+Removed every regenerable artifact with a scoped `git clean -ffdx` over `runs/ .jit/ .pytest_cache/
+envs/ third_party/ tools/ weights/ .venv/`. The project dropped from 87G to 18M. No tracked files were
+touched and nothing outside those eight paths was removed, so the submitted result and all its evidence
+are intact. The only consequence is that re-running any design or evaluation now requires the tool and
+weights reinstall noted in step 1 above.
 
 ## State (2026-11-02) — SUBMITTED: v27 uploaded to Proteinbase by owner; challenge COMPLETE; repo pushed to origin/main
 - **`submissions/tfr1_track2_v27.csv`** (FINAL — SUBMITTED 2026-11-02, PORTAL-VERIFIED 20/20: 0 fixes, all Passed, zero similar-flags; byte-confirmed portal==committed). v27 = v26 with EXACTLY 2 phantom-collapse members replaced after a calibrated full-submission binding audit (all 20 final seqs + POS_3DS18/NEG_scramble in ONE blind-Protenix run, n40→n80) + a 4-agent adversarial review (3 skeptic lenses + conservative synthesis; pull only on 2/3 consensus with positive-control-surviving evidence). **The blind HUMAN epitope-overlap metric is NOISE** (POS wepi 0.100 < NEG scramble floor 0.136 → the human apical spot-check fails its own positive control); the only calibrated human signal is the iptm floor (≥0.194, bootstrap scramble FPR≈0), and the MOUSE channel IS calibrated (POS 0.120 > NEG 0.057). Exactly 2 members fired the median-confirmed mouse phantom-collapse signature (high iptm + zero epitope engagement, which POS never triggers): **rank18 `w4g5_137` + rank15 `resc_e223_m3`** (latter also borderline-novelty) → replaced by **`resc_v25g3_130_mpnn1__A80HK45_A49HK39`** (NOVEL maxTM 0.733, switch His49 7.35/His80 7.30 2-in-window, mouse cross-reactive) + **`resc_v25g5_13_mpnn1__A29HK32_A36HK40`** (strongest binder H iptm 0.283/med 0.227, switch His29 6.84/His36 7.17 2-in-window). Other 18 rows **byte-identical to v26**; **#1 LOCKED** `genie_w2g3_53__A27HK8_A13HR44`; validator PASS 20/0/0; CRLF. Both picks n80-confirmed (hold the human floor, non-phantom) AND dock at the human apical site on pocket-restrained Boltz (ab_iptm g5_13 0.93 / g3_130 0.79 vs POS 0.75, NEG 0.20–0.36). 0-Cys, diverse (max id ~24% vs kept). Evidence `submissions/tfr1_track2_v27_evidence.tsv`; builders `scripts/v27/`; reviewer-facing methodology `submissions/tfr1_track2_v27_methodology.md`. **Honest limit:** true human on-epitope binding + absolute switch magnitude are wet-lab-only on this flat apical target (uniform across versions). **v26 (`tfr1_track2_v26.csv`) + v25 (`tfr1_track2_v25.csv`) = portal-verified fallbacks.** (Licensed JustHISpKa binary + `.lic` gitignored — never commit.)
