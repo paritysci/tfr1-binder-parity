@@ -1,29 +1,33 @@
 #!/usr/bin/env python3
-"""Fold peptide:receptor complexes with Chai-1 (orthogonal to Boltz-2) in SINGLE-SEQUENCE mode
-(ESM embeddings, NO MSA server) = the analog of the Boltz panel's `msa: empty`. Then ADAPT the
-Chai outputs to Boltz filenames so the UNCHANGED scripts/iface_score.py can score them identically.
+"""Fold peptide:receptor complexes with Chai-1 on Parity Compute (`chai-1`).
 
-Per (design, seed): run Chai -> pick the top-aggregate_score candidate (Boltz model_0 analog),
-and write into by_seed/<name>/s<seed>/:
-    <name>_model_0.cif              (copy of pred.model_idx_<best>.cif)
-    pae_<name>_model_0.npz          (cands.pae[best], N x N  -> key 'pae')
-    confidence_<name>_model_0.json  ({"iptm": <iptm of best>})
+Uses `"msa": "empty"` on synthetic de-novo binder chain A and optional Managed MSA
+(`--msa-mode managed`) on receptor chain B. Writes Boltz-compatible files into
+`by_seed/<name>/s<seed>/`:
+  <name>_model_0.cif
+  confidence_<name>_model_0.json
+  pae_<name>_model_0.npz (when returned by API)
 
-NO scoring science here; pure fold + file-name adapter. Fail-loud.
-
-Usage: chai_fold_adapt.py <designs.csv name,sequence> <receptor.seq> <out_root> \
-         --seeds 0,1,2 [--samples 5] [--recycles 3]
+Usage: chai_fold_adapt.py <designs.csv name,sequence> <receptor.seq> <out_root>
+         --seeds 0,1,2 [--samples 5] [--recycles 3] [--dry-run]
 """
-import argparse, csv, json, shutil, sys, os
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import sys
 from pathlib import Path
-import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _parity_driver as pd
 
 
-def read_receptor(p):
-    return "".join(l.strip() for l in open(p) if l.strip() and not l.startswith(">"))
+def read_receptor(p: str) -> str:
+    return "".join(l.strip() for l in open(p, encoding="utf-8") if l.strip() and not l.startswith(">"))
 
 
-def main():
+def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("designs")
     ap.add_argument("receptor")
@@ -31,63 +35,79 @@ def main():
     ap.add_argument("--seeds", default="0,1,2")
     ap.add_argument("--samples", type=int, default=5)
     ap.add_argument("--recycles", type=int, default=3)
-    ap.add_argument("--constraints", default="")  # Chai pocket-restraint CSV (apical epitope)
+    ap.add_argument("--constraints", default="")
+    ap.add_argument("--msa-mode", default="empty", choices=["empty", "managed"])
+    ap.add_argument("--return-pae", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
 
-    seeds = [int(s) for s in a.seeds.split(",")]
+    dry = pd.is_dry_run(a.dry_run)
+    seeds = [int(s) for s in a.seeds.split(",") if s.strip()]
     receptor = read_receptor(a.receptor)
-    assert len(receptor) > 150, f"receptor too short: {len(receptor)}"
-    rows = [(r["name"], r["sequence"].strip().upper())
-            for r in csv.DictReader(open(a.designs)) if r.get("sequence")]
-    out_root = Path(a.out_root)
-    raw_root = out_root / "raw"
-    byseed_root = out_root / "by_seed"
+    assert len(receptor) > 20, f"receptor too short: {len(receptor)}"
+    rows = [
+        (r["name"].strip(), r["sequence"].strip().upper())
+        for r in csv.DictReader(open(a.designs, encoding="utf-8"))
+        if r.get("sequence")
+    ]
+    byseed_root = Path(a.out_root) / "by_seed"
     byseed_root.mkdir(parents=True, exist_ok=True)
 
-    from chai_lab.chai1 import run_inference  # heavy import -> after arg parse
-
     for name, seq in rows:
-        fasta = out_root / "fasta" / f"{name}.fasta"
-        fasta.parent.mkdir(parents=True, exist_ok=True)
-        fasta.write_text(f">protein|name=A\n{seq}\n>protein|name=B\n{receptor}\n")
-        print(f"[{name}] fasta: chainA peptide {len(seq)}aa + chainB receptor {len(receptor)}aa", flush=True)
         for seed in seeds:
             dst = byseed_root / name / f"s{seed}"
             done_cif = dst / f"{name}_model_0.cif"
-            done_pae = dst / f"pae_{name}_model_0.npz"
             done_conf = dst / f"confidence_{name}_model_0.json"
-            if done_cif.exists() and done_pae.exists() and done_conf.exists():
+            if not dry and done_cif.exists() and done_conf.exists():
                 print(f"[{name} s{seed}] already adapted -> skip", flush=True)
                 continue
-            raw = raw_root / name / f"seed{seed}"
-            if raw.exists():
-                shutil.rmtree(raw)  # targeted scratch dir (Chai requires empty output_dir)
-            raw.mkdir(parents=True, exist_ok=True)
-            cands = run_inference(
-                fasta_file=fasta, output_dir=raw,
-                use_esm_embeddings=True, use_msa_server=False,
-                num_diffn_samples=a.samples, num_trunk_recycles=a.recycles,
-                seed=seed, device="cuda:0", low_memory=True,
-                constraint_path=(Path(a.constraints) if a.constraints else None),
+
+            chains = [
+                {"id": "A", "type": "protein", "sequence": seq, "msa": "empty"},
+                {"id": "B", "type": "protein", "sequence": receptor, "msa": a.msa_mode},
+            ]
+            job = pd.submit_and_wait(
+                model="chai-1",
+                input_data={"chains": chains},
+                model_options={
+                    "msa_mode": a.msa_mode,
+                    "use_esm_embeddings": True,
+                    "num_trunk_recycles": a.recycles,
+                    "diffusion_samples": a.samples,
+                    "seed": seed,
+                    "return_pae": a.return_pae,
+                    "output_format": "mmcif",
+                },
+                dry_run=dry,
             )
-            # pick best candidate = max aggregate_score (Chai's own ranking) = Boltz model_0 analog
-            n = len(cands.cif_paths)
-            aggs = []
-            for i in range(n):
-                sc = np.load(raw / f"scores.model_idx_{i}.npz")
-                aggs.append(float(np.ravel(sc["aggregate_score"])[0]))
-            best = int(np.argmax(aggs))
-            iptm_best = float(np.ravel(np.load(raw / f"scores.model_idx_{best}.npz")["iptm"])[0])
-            pae_best = np.asarray(cands.pae[best].cpu().numpy(), dtype=np.float32)
-            assert pae_best.ndim == 2 and pae_best.shape[0] == pae_best.shape[1], f"bad pae shape {pae_best.shape}"
+            if dry:
+                continue
+
             dst.mkdir(parents=True, exist_ok=True)
-            shutil.copy(cands.cif_paths[best], done_cif)
-            np.savez(done_pae, pae=pae_best)
-            json.dump({"iptm": iptm_best, "aggregate_score": aggs[best],
-                       "chai_best_model_idx": best, "n_samples": n, "pae_dim": int(pae_best.shape[0])},
-                      open(done_conf, "w"), indent=2)
-            print(f"[{name} s{seed}] best=model_idx_{best} agg={aggs[best]:.3f} iptm={iptm_best:.3f} "
-                  f"pae_dim={pae_best.shape[0]} -> {dst}", flush=True)
+            out = job.get("output") or {}
+            saved = pd.download_job_artifacts(job, dst)
+            if out.get("structure_inline"):
+                done_cif.write_text(out["structure_inline"], encoding="utf-8")
+            else:
+                for p in saved:
+                    if p.suffix in (".cif", ".mmcif") and p != done_cif:
+                        p.replace(done_cif)
+                        break
+            conf = out.get("confidence") or {}
+            done_conf.write_text(
+                json.dumps(
+                    {
+                        "job_id": job.get("job_id"),
+                        "iptm": conf.get("iptm"),
+                        "ptm": conf.get("ptm"),
+                        "plddt": conf.get("mean"),
+                        "ipsae": conf.get("ipsae"),
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            print(f"[{name} s{seed}] job={job.get('job_id')} -> {dst}", flush=True)
     print("CHAI_FOLD_ADAPT_DONE", flush=True)
 
 

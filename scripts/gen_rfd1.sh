@@ -1,34 +1,35 @@
 #!/bin/bash
-# Sharded RFdiffusion1 binder generation across GPUs (novel folds for the Adaptyv novelty gate).
-# Usage: gen_rfd1.sh <out_prefix_dir> <input_pdb> "<contigs>" "<hotspots>" <total_designs> "<gpus>" [partial_T]
-#   partial_T empty/0 = de-novo; >0 = partial diffusion from the input complex (binding-preserving).
-# Each GPU gets a contiguous design_startnum block so output indices never collide.
-set -uo pipefail
-KIT=/home/prachh/v/anthropic-adaptyv-2026-tfr1/third_party/rfd1kit
-RUN="$KIT/rfdiffusion1/run.sh"
-PY="$KIT/rfd1/bin"
-OUT=${1:?out dir}; PDB=${2:?input pdb}; CONTIGS=${3:?contigs}; HOTSPOTS=${4:?hotspots}; N=${5:?total}; GPUS=${6:-0 1 2 3 4 5 6 7}; PT=${7:-0}
-read -r -a G <<< "$GPUS"; NG=${#G[@]}
-per=$(( (N + NG - 1) / NG ))
+# RFdiffusion1 binder generation via Parity Compute (`rfdiffusion`, zero local GPU).
+# Usage: gen_rfd1.sh <out_dir> <input_pdb> "<contigs>" "<hotspots>" <total_designs> [unused_gpus] [unused_partial_T]
+set -euo pipefail
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+OUT="${1:?out dir}"; PDB="${2:?input pdb}"; CONTIGS="${3:?contigs}"; HOTSPOTS="${4:-}"; N="${5:-2}"
 mkdir -p "$OUT"
-export WEIGHTS="$KIT/weights" RFD_ROOT="$KIT/rfd1kit_RFdiffusion" PYTHONHASHSEED=0
-[ -d "$KIT/RFdiffusion" ] && export RFD_ROOT="$KIT/RFdiffusion"
-echo "[gen_rfd1] N=$N per-gpu=$per gpus=[$GPUS] partial_T=$PT $(date -u +%FT%TZ)"
-pids=()
-for i in "${!G[@]}"; do
-  g=${G[$i]}; start=$(( i * per ))
-  [ "$start" -ge "$N" ] && continue
-  cnt=$per; [ $(( start + cnt )) -gt "$N" ] && cnt=$(( N - start ))
-  EXTRA=(denoiser.noise_scale_ca=0 denoiser.noise_scale_frame=0)
-  [ "$PT" != 0 ] && EXTRA+=(diffuser.partial_T="$PT")
-  CUDA_VISIBLE_DEVICES=$g PATH="$PY:$PATH" bash "$RUN" design --config h100 --mode fast \
-    inference.input_pdb="$PDB" \
-    "contigmap.contigs=[$CONTIGS]" \
-    "ppi.hotspot_res=[$HOTSPOTS]" \
-    inference.num_designs="$cnt" inference.design_startnum="$start" \
-    inference.output_prefix="$OUT/des" \
-    > "$OUT/sh${g}.log" 2>&1 &
-  pids+=($!); sleep 5
-done
-rc=0; for p in "${pids[@]}"; do wait "$p" || rc=1; done
-echo "RFD1_DONE rc=$rc backbones: $(ls "$OUT"/des_*.pdb 2>/dev/null | wc -l) $(date -u +%FT%TZ)"
+uv run python - "$OUT" "$PDB" "$CONTIGS" "$HOTSPOTS" "$N" "$REPO" <<'PY'
+import json, sys
+from pathlib import Path
+
+outdir, pdb, contigs, hotspots, n, repo = Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]), Path(sys.argv[6])
+sys.path.insert(0, str(repo / "scripts"))
+import _parity_driver as pd
+
+dry = pd.is_dry_run()
+inp = {
+    "contig": contigs.strip(),
+    "structure": pd.structure_ref(pdb, dry_run=dry),
+}
+hs = [h.strip() for h in hotspots.replace(",", " ").split() if h.strip()]
+if hs:
+    inp["hotspot_residues"] = hs
+
+job = pd.submit_and_wait(
+    model="rfdiffusion",
+    input_data=inp,
+    model_options={"num_designs": max(1, min(16, n))},
+    dry_run=dry,
+)
+if not dry:
+    saved = pd.download_job_artifacts(job, outdir)
+    (outdir / "rfdiffusion_summary.json").write_text(json.dumps(job, indent=2), encoding="utf-8")
+    print(f"RFD1_DONE job={job.get('job_id')} artifacts={len(saved)} -> {outdir}")
+PY

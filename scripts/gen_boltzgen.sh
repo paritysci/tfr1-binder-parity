@@ -1,31 +1,54 @@
 #!/bin/bash
-# F04: BoltzGen de-novo binder generation for one arm, sharded across GPUs.
-# BoltzGen co-designs seq+structure in the `design` step (binder=chain A, target=chain B in outputs).
-# "designs in a batch share a length" -> small --diffusion_batch_size gives length diversity.
-# No --seed on `boltzgen run`; per-process RNG differs across GPUs, so shards produce distinct designs.
-# Usage: gen_boltzgen.sh <spec.yaml> <outdir> <total_designs> "<gpus>" [protocol] [batch_size]
-set -uo pipefail
+# F04: BoltzGen de-novo binder generation via Parity Compute (`boltzgen`, zero local GPU).
+# Usage: gen_boltzgen.sh <target.pdb|cif|parity://...|spec.yaml> <outdir> <total_designs> [unused_gpus] [protocol] [unused_bs]
+set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-BG="${BG:-$REPO/third_party/boltzgen}"   # TfR1-OWNED copy (continuity); not the sibling glp1r folder
-SPEC="$1"; OUT="$2"; NTOT="${3:-210}"; GPUS="${4:-1 2 3 4 5 6 7}"; PROTO="${5:-protein-anything}"; BS="${6:-2}"
-export HF_HOME=/home/prachh/work/cache/huggingface OMP_NUM_THREADS=8
-[ -f "$SPEC" ] || { echo "spec not found: $SPEC" >&2; exit 2; }
+TARGET="${1:?target pdb/cif/uri or spec.yaml}"
+OUT="${2:?outdir}"
+NTOT="${3:-2}"
+_GPUS="${4:-""}"
+PROTO="${5:-protein-anything}"
 mkdir -p "$OUT"
-read -r -a G <<< "$GPUS"; NG=${#G[@]}
-per=$(( (NTOT + NG - 1) / NG ))
-echo "[boltzgen] arm=$(basename "$SPEC" .yaml) out=$OUT total=$NTOT per_gpu=$per gpus=[$GPUS] proto=$PROTO bs=$BS $(date -u +%FT%TZ)"
-pids=()
-for g in "${G[@]}"; do
-  od="$OUT/gpu$g"; mkdir -p "$od" "$REPO/.jit/bg_g$g"
-  CUDA_VISIBLE_DEVICES="$g" MODEL_OPT_JIT_ROOT="$REPO/.jit/bg_g$g" \
-    TRITON_CACHE_DIR="$REPO/.jit/bg_g$g/cache" \
-    "$BG/.venv/bin/boltzgen" run "$SPEC" \
-      --output "$od" --num_designs "$per" --protocol "$PROTO" \
-      --steps design --devices 1 --diffusion_batch_size "$BS" --use_kernels false \
-      > "$OUT/gen_g$g.log" 2>&1 &
-  pids+=($!); sleep 4
-done
-rc=0
-for p in "${pids[@]}"; do wait "$p" || rc=1; done
-n=$(find "$OUT" -path '*/intermediate_designs/*_[0-9]*.cif' 2>/dev/null | wc -l)
-echo "[boltzgen] arm done rc=$rc designs=$n $(date -u +%FT%TZ)"
+uv run python - "$TARGET" "$OUT" "$NTOT" "$PROTO" "$REPO" <<'PY'
+import json, os, sys
+from pathlib import Path
+
+target, outdir, ntot, proto, repo = sys.argv[1], Path(sys.argv[2]), int(sys.argv[3]), sys.argv[4], Path(sys.argv[5])
+sys.path.insert(0, str(repo / "scripts"))
+import _parity_driver as pd
+
+dry = pd.is_dry_run()
+p = Path(target)
+if p.suffix.lower() in (".yaml", ".yml") and p.is_file():
+    # If caller passed a BoltzGen spec YAML, use default target PDB if no inline protocol_yaml fits.
+    fallback = repo / "data/targets/tfr1_apical_189_383.pdb"
+    inp = {
+        "protocol": proto,
+        "target": pd.structure_ref(fallback, dry_run=dry),
+        "target_chains": ["A"],
+        "binder_length_range": [65, 110],
+        "num_designs": max(1, min(20, ntot)),
+    }
+else:
+    inp = {
+        "protocol": proto,
+        "target": pd.structure_ref(target, dry_run=dry),
+        "target_chains": [os.environ.get("TARGET_CHAIN", "A")],
+        "binder_length_range": [
+            int(os.environ.get("MIN_LEN", "65")),
+            int(os.environ.get("MAX_LEN", "110")),
+        ],
+        "num_designs": max(1, min(20, ntot)),
+    }
+
+job = pd.submit_and_wait(
+    model="boltzgen",
+    input_data=inp,
+    model_options={"diffusion_steps": int(os.environ.get("DIFF_STEPS", "100")), "output_format": "mmcif"},
+    dry_run=dry,
+)
+if not dry:
+    saved = pd.download_job_artifacts(job, outdir)
+    (outdir / "boltzgen_summary.json").write_text(json.dumps(job, indent=2), encoding="utf-8")
+    print(f"[boltzgen] done job={job.get('job_id')} artifacts={len(saved)} -> {outdir}")
+PY

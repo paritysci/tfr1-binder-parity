@@ -1,25 +1,50 @@
 #!/bin/bash
-# Fold-validate designed binder-target complexes with AF2 initial-guess on ONE GPU.
-# Baker-lab standard de-novo binder filter: pae_interaction (<10 good), plddt_binder (>80),
-# binder_aligned_rmsd (<2A = the design was realised). pH-AGNOSTIC: confirms the binder, NOT
-# the pH switch (that is PROPKA linkage, scripts/obj1_switch.py).
-#
-# usage: fold_af2ig.sh GPU PDBDIR OUTDIR [MODE]
-set -uo pipefail
-R="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# AF2 initial-guess complex validation via Parity Compute (`af2-initial-guess`).
+# Returns pae_interaction, binder_aligned_rmsd, plddt_binder, iptm, and ipsae.
+# Usage: fold_af2ig.sh <unused_gpu> <pdbdir> <outdir> [unused_mode]
+set -euo pipefail
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [ $# -lt 3 ]; then echo "usage: fold_af2ig.sh GPU PDBDIR OUTDIR [MODE]" >&2; exit 2; fi
-GPU=$1; PDBDIR=$(readlink -f "$2"); OUT=$(mkdir -p "$3" && readlink -f "$3"); MODE=${4:-exact}  # absolute: run.sh cd's into the kit dir
-unset VIRTUAL_ENV 2>/dev/null || true
-# shellcheck disable=SC1091
-source "$R/envs/uplifting-af2ig/bin/activate"
-set -a; source "$R/envs/uplifting.env"; set +a
-export AF2IG_DIR="$R/third_party/uplifting-biomolecular-modeling/af2ig/dl_binder_design/af2_initial_guess"
-export CUDA_VISIBLE_DEVICES=$GPU
-export MODEL_OPT_JIT_ROOT="$R/.jit"
+_GPU="$1"; PDBDIR="$2"; OUT="$3"
 mkdir -p "$OUT"
-cd "$R/third_party/uplifting-biomolecular-modeling/af2ig" || exit 1
-echo "[af2ig] gpu=$GPU mode=$MODE pdbdir=$PDBDIR out=$OUT start=$(date -u +%FT%TZ)"
-bash run.sh pred --config h100 --mode "$MODE" --pdbdir "$PDBDIR" --out "$OUT"
-rc=$?
-echo "[af2ig] DONE rc=$rc end=$(date -u +%FT%TZ)"
-exit $rc
+uv run python - "$PDBDIR" "$OUT" "$REPO" <<'PY'
+import glob, json, os, sys
+from pathlib import Path
+
+pdbdir, outdir, repo = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+sys.path.insert(0, str(repo / "scripts"))
+import _parity_driver as pd
+
+dry = pd.is_dry_run()
+pdbs = sorted(glob.glob(f"{pdbdir}/*.pdb")) + sorted(glob.glob(f"{pdbdir}/*.cif"))
+if not pdbs:
+    raise SystemExit(f"no PDB/CIF files in {pdbdir}")
+
+binder_chain = os.environ.get("BINDER_CHAIN", "A")
+target_chains = [c.strip() for c in os.environ.get("TARGET_CHAINS", "B").split(",") if c.strip()]
+results = []
+for i in range(0, len(pdbs), 20):
+    chunk = pdbs[i : i + 20]
+    items = [
+        {"id": Path(p).stem, "structure": pd.structure_ref(p, dry_run=dry)}
+        for p in chunk
+    ]
+    job = pd.submit_and_wait(
+        model="af2-initial-guess",
+        input_data={
+            "structures": items,
+            "binder_chain": binder_chain,
+            "target_chains": target_chains,
+        },
+        model_options={"return_pae": os.environ.get("RETURN_PAE", "0") == "1"},
+        dry_run=dry,
+    )
+    if dry:
+        continue
+    pd.download_job_artifacts(job, outdir)
+    results.append({"job_id": job.get("job_id"), "output": job.get("output")})
+
+if not dry:
+    (outdir / "af2ig_results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+    print(f"[af2ig] DONE chunks={len(results)} -> {outdir}/af2ig_results.json")
+PY

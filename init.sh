@@ -1,7 +1,7 @@
 #!/bin/bash
-# adaptyv-tfr1 harness bootstrap + verification (uv-only).
+# adaptyv-tfr1 (Parity Compute fork) bootstrap + verification (uv-only).
 #   ./init.sh          core env + smoke tests (fast, CPU-only) -- the verification gate
-#   ./init.sh --tools  print shared design-tool locations (no heavy re-install)
+#   ./init.sh --tools  print Parity MCP & parity-cli tool locations and model mapping
 set -euo pipefail
 unset VIRTUAL_ENV 2>/dev/null || true
 cd "$(dirname "$0")"
@@ -19,27 +19,36 @@ echo "=== submission validator self-check ==="
 if [ -f submissions/example_track2.csv ] && [ -f scripts/validate_submission.py ]; then
   uv run python scripts/validate_submission.py submissions/example_track2.csv --track 2
 else
-  echo "(validator / example CSV land in feature F03 — skipped)"
+  echo "(validator / example CSV skipped)"
 fi
 
 if [[ "${1:-}" == "--tools" ]]; then
   echo ""
-  echo "=== shared design-tool locations (reused across sibling repos; NOT re-installed) ==="
-  echo "RFdiffusion3     : /home/prachh/work/cache/rfdiffusion3_opt"
-  echo "RFdiffusion1     : /home/prachh/work/cache/rfdiffusion1_opt* (run scratch in work/tmp)"
-  echo "Genie3           : /home/prachh/work/cache/genie3_opt"
-  echo "BoltzGen         : /home/prachh/work/cache/huggingface/models--boltzgen--boltzgen-1"
-  echo "                   (+ ../anthropic-adaptyv-2026-glp1r/third_party/boltzgen)"
-  echo "Boltz-2          : ~/.boltz , ~/.cache/mosaic/boltz  (venv: ../sepiq-2026-challenge/.venv-boltz)"
-  echo "Chai-1           : /home/prachh/work/cache/chai1_opt  (venv: ../sepiq-2026-challenge/.venv-chai)"
-  echo "PXDesign/Protenix: /home/prachh/v/protenix_cache     (venv: ../sepiq-2026-challenge/.venv-protenix)"
-  echo "ProteinMPNN      : /home/prachh/v/mva-track2-orthogonal-20261006-v29/ProteinMPNN"
-  echo "AF2 initial-guess/BindCraft : /home/prachh/work/cache/bindcraft/alphafold"
-  echo "MD / pKa         : conda envs ambertools, pmxfep, evobind ; justHisPKa (local tgz+lic)"
-  echo "Reference pipeline: ../anthropic-adaptyv-2026-tnf (scripts/README.md is the manifest)"
-  echo "Exact per-tool invocation: docs/TOOLS.md (lands in F01/F04)."
+  echo "=== Parity Compute backend (cloud, zero local GPU required) ==="
+  echo "Parity MCP       : https://mcp.paritysci.com  (configured in .mcp.json, OAuth 2.1)"
+  echo "Parity API       : ${PARITY_COMPUTE_URL:-https://compute.paritysci.com}"
+  if [ -n "${PARITY_API_KEY:-}" ]; then
+    echo "PARITY_API_KEY   : set (len=${#PARITY_API_KEY})"
+  else
+    echo "PARITY_API_KEY   : NOT set (copy .env.example -> .env or export PARITY_API_KEY)"
+  fi
+  echo "parity-cli       : $(uv run python -c 'import parity_cli; print(parity_cli.__version__)' 2>/dev/null || echo 'not installed')"
+  echo ""
+  echo "Core driver -> Parity model IDs:"
+  echo "  gen_boltzgen.sh            -> boltzgen"
+  echo "  gen_rfd1.sh                -> rfdiffusion"
+  echo "  gen_genie3_tfr1.sh         -> genie3"
+  echo "  mpnn_rfd.py                -> ligandmpnn"
+  echo "  run_boltz.sh               -> boltz-2"
+  echo "  run_chai.sh / chai_fold*   -> chai-1"
+  echo "  run_protenix* / fold_prot* -> protenix-v1"
+  echo "  fold_af2ig.sh / af2ig_*    -> af2-initial-guess"
+  echo "  esmfold_monomer.py         -> esmfold-v1"
+  echo "  propka_switch.py           -> propka3"
+  echo "  openmm_two_state_switch.py -> openmm-relax + openmm-two-state-mmgbsa"
+  echo "See docs/TOOLS.md for full details."
 fi
 
 echo ""
 echo "=== Verification complete — environment is clean and restartable ==="
-echo "Next: read AGENTS.md + docs/PLAN.md; check feature_list.json (active) + progress.md."
+echo "Next: read AGENTS.md + docs/TOOLS.md."

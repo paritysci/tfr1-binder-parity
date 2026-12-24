@@ -12,6 +12,7 @@ envs/
 
 # Secrets
 .env
+.parity_upload_cache.json
 
 # Third-party tools & model weights (shared installs; local-only)
 third_party/

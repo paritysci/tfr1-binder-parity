@@ -1,64 +1,98 @@
 #!/usr/bin/env python3
-"""ORGANIZERS' outside judge: co-fold v15 designs with Protenix (ByteDance, open AF3-class) BLIND
-(no pocket constraint -> matches the organizers' regime) with heavy inference-time sampling.
-A design whose BEST-ipTM poses land on the apical epitope under blind Protenix is far more
-trustworthy than a pocket-restraint artifact -> a strong orthogonal third-folder check.
+"""Orthogonal Protenix v1 co-folding via Parity Compute (`protenix-v1`).
 
-Chain A = binder (de-novo, single-seq a3m). Chain B = apical fragment (UniProt 189-383; human or
-mouse; single-seq a3m to mirror the Boltz/Chai msa:empty pipeline -> symmetric across designs/species).
-Usage: fold_protenix_tfr1.py --seqs v15.csv --species human|mouse --out DIR --gpu N
-       [--samples 24 --seeds 101,102 --limit K --names a,b]
-Drafted by the assistant (ambition-lift depth pass, 2026-10-27)."""
-import argparse, csv, json, os, subprocess, sys
+Chain A = synthetic de-novo binder (`"msa": "empty"`).
+Chain B = TfR1 apical domain (human or mouse; default `"msa": "empty"`, override via `--msa-mode managed`).
+
+Usage: fold_protenix_tfr1.py --seqs v15.csv --species human|mouse --out DIR
+         [--samples 5 --seeds 101,102 --limit K --names a,b --max-budget USD --dry-run]
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import sys
 from pathlib import Path
 
-REPO = Path("/home/prachh/v/anthropic-adaptyv-2026-tfr1")
-PROT = Path("/home/prachh/v/sepiq-2026-challenge/.venv-protenix/bin/protenix")
-FRAG = {"human": REPO/"data/targets/apical_domain_189_383.seq",
-        "mouse": REPO/"data/targets/mouse_apical_189_383.seq"}
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _parity_driver as pd
 
-def main():
+REPO = Path(__file__).resolve().parents[1]
+FRAG = {
+    "human": REPO / "data/targets/apical_domain_189_383.seq",
+    "mouse": REPO / "data/targets/mouse_apical_189_383.seq",
+}
+
+
+def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--seqs", required=True)
-    ap.add_argument("--species", required=True, choices=["human","mouse"])
+    ap.add_argument("--species", required=True, choices=["human", "mouse"])
     ap.add_argument("--out", required=True)
-    ap.add_argument("--gpu", default="0")
-    ap.add_argument("--samples", type=int, default=24)
-    ap.add_argument("--seeds", default="101,102")
+    ap.add_argument("--gpu", default="0", help="Ignored (runs on Parity Compute cloud).")
+    ap.add_argument("--samples", type=int, default=5)
+    ap.add_argument("--seeds", default="101")
     ap.add_argument("--cycle", type=int, default=10)
     ap.add_argument("--step", type=int, default=200)
     ap.add_argument("--limit", type=int, default=0)
-    ap.add_argument("--names", default="")           # comma list to subset by design name
-    ap.add_argument("--targetseq", default="")       # override apical fragment with explicit target .seq (e.g. full ectodomain)
-    ap.add_argument("--trimul_kernel", default="cuequivariance")  # 'cuequivariance'|'torch' (torch = reference fallback)
-    ap.add_argument("--triatt_kernel", default="cuequivariance")  # 'cuequivariance'|'torch'|'triattention'|'deepspeed'
+    ap.add_argument("--names", default="")
+    ap.add_argument("--targetseq", default="")
+    ap.add_argument("--msa-mode", default="empty", choices=["empty", "managed"])
+    ap.add_argument("--max-budget", type=float, default=None)
+    ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
 
-    target = open(a.targetseq).read().strip() if a.targetseq else open(FRAG[a.species]).read().strip()
-    od = (REPO/a.out); od.mkdir(parents=True, exist_ok=True)
-    want = set(x for x in a.names.split(",") if x)
-    rows = [(r["name"], (r.get("sequence") or r.get("seq")).strip())
-            for r in csv.DictReader(open(a.seqs)) if (r.get("sequence") or r.get("seq"))]
-    if want: rows = [r for r in rows if r[0] in want]
-    if a.limit: rows = rows[:a.limit]
+    dry = pd.is_dry_run(a.dry_run)
+    target = Path(a.targetseq).read_text(encoding="utf-8").strip() if a.targetseq else FRAG[a.species].read_text(encoding="utf-8").strip()
+    od = Path(a.out)
+    od.mkdir(parents=True, exist_ok=True)
+    want = {x.strip() for x in a.names.split(",") if x.strip()}
+    rows = [
+        (r["name"].strip(), (r.get("sequence") or r.get("seq") or "").strip().upper())
+        for r in csv.DictReader(open(a.seqs, encoding="utf-8"))
+        if (r.get("sequence") or r.get("seq"))
+    ]
+    if want:
+        rows = [r for r in rows if r[0] in want]
+    if a.limit:
+        rows = rows[: a.limit]
 
-    jobs = []
-    t_a3m = od/f"_target_{a.species}_g{a.gpu}.a3m"; t_a3m.write_text(f">target_{a.species}\n{target}\n")
-    for nm, seq in rows:
-        b_a3m = od/f"{nm}_binder.a3m"; b_a3m.write_text(f">{nm}\n{seq}\n")
-        jobs.append({"name": nm, "sequences": [
-            {"proteinChain": {"sequence": seq,    "count": 1, "id": ["A"], "unpairedMsaPath": str(b_a3m.resolve())}},
-            {"proteinChain": {"sequence": target, "count": 1, "id": ["B"], "unpairedMsaPath": str(t_a3m.resolve())}},
-        ]})
-    ijson = od/f"jobs_{a.species}_g{a.gpu}.json"; ijson.write_text(json.dumps(jobs, indent=2))
-    env = dict(os.environ, CUDA_VISIBLE_DEVICES=a.gpu, OMP_NUM_THREADS="4", MKL_NUM_THREADS="4")
-    cmd = [str(PROT), "pred", "-i", str(ijson), "-o", str(od), "-s", a.seeds, "-e", str(a.samples),
-           "-c", str(a.cycle), "-p", str(a.step), "-n", "protenix_base_default_v1.0.0",
-           "--use_msa", "true", "--use_template", "false",
-           "--trimul_kernel", a.trimul_kernel, "--triatt_kernel", a.triatt_kernel]
-    print(f"RUN protenix {a.species} gpu={a.gpu} {len(jobs)} job(s) samples={a.samples} seeds={a.seeds}", flush=True)
-    print("  " + " ".join(cmd), flush=True)
-    raise SystemExit(subprocess.run(cmd, cwd=str(REPO), env=env).returncode)
+    seeds = [int(s) for s in a.seeds.split(",") if s.strip()]
+    items = [
+        {
+            "id": nm,
+            "input": {
+                "chains": [
+                    {"id": "A", "type": "protein", "sequence": seq, "msa": "empty"},
+                    {"id": "B", "type": "protein", "sequence": target, "msa": a.msa_mode},
+                ]
+            },
+        }
+        for nm, seq in rows
+    ]
+    model_opts = {
+        "msa_mode": a.msa_mode,
+        "recycling_steps": min(10, max(1, a.cycle)),
+        "sampling_steps": min(400, max(10, a.step)),
+        "diffusion_samples": min(20, max(1, a.samples)),
+        "seeds": seeds,
+        "output_format": "mmcif",
+    }
+    final, detail = pd.submit_batch_and_wait(
+        model="protenix-v1",
+        items=items,
+        defaults={"model_options": model_opts},
+        max_budget_usd=a.max_budget,
+        dry_run=dry,
+    )
+    if dry:
+        return
+    (od / f"batch_{a.species}_summary.json").write_text(
+        json.dumps({"batch": final, "detail": detail}, indent=2), encoding="utf-8"
+    )
+    print(f"[protenix] {a.species} batch={final.get('batch_id')} status={final.get('status')} -> {od}")
+
 
 if __name__ == "__main__":
     main()

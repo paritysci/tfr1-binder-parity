@@ -1,62 +1,83 @@
 #!/usr/bin/env python3
-"""ProteinMPNN sequences for RFdiffusion backbones: design the binder (chain A), FIX the target (chain B),
-bias AWAY from Cys (0-Cys de-novo binders express better). Emits a name,sequence CSV to fold (Chai∧Boltz).
+"""ProteinMPNN/LigandMPNN sequence design via Parity Compute (`ligandmpnn`).
 
-Usage: mpnn_rfd.py --pdbdir runs/f11/rfd/denovo --out runs/f11/rfd_seqs.csv [--nseq 2] [--temp 0.1]
+Designs binder chain B while fixing target chain A, omitting Cys by default.
+Emits a `name,sequence` CSV compatible with downstream folding scripts.
+
+Usage: mpnn_rfd.py --pdbdir runs/f11/rfd/denovo --out runs/f11/rfd_seqs.csv [--nseq 2] [--temp 0.1] [--dry-run]
 """
-import argparse, csv, glob, os, re, subprocess, shutil
+from __future__ import annotations
+
+import argparse
+import csv
+import glob
+import sys
 from pathlib import Path
 
-MP = Path("/home/prachh/v/mva-track2-orthogonal-20261006-v29")
-MPNN_PY = MP / ".venv/bin/python"
-MPNN = MP / "ProteinMPNN"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _parity_driver as pd
 
 
-def run_dir(pdbdir, outdir, nseq, temp):
-    outdir = Path(outdir).resolve(); outdir.mkdir(parents=True, exist_ok=True)
-    H = MPNN / "helper_scripts"
-    parsed, chains = outdir / "parsed.jsonl", outdir / "chains.jsonl"
-    sh = lambda *c: subprocess.run([str(MPNN_PY), *map(str, c)], check=True,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
-    sh(H / "parse_multiple_chains.py", "--input_path", pdbdir, "--output_path", parsed)
-    # RFd1 output: target=chain A (kept), BINDER=chain B (designed). Design B, fix A.
-    sh(H / "assign_fixed_chains.py", "--input_path", parsed, "--output_path", chains, "--chain_list", "B")
-    subprocess.run([str(MPNN_PY), str(MPNN / "protein_mpnn_run.py"),
-                    "--jsonl_path", str(parsed), "--chain_id_jsonl", str(chains),
-                    "--out_folder", str(outdir), "--num_seq_per_target", str(nseq),
-                    "--sampling_temp", str(temp), "--seed", "37", "--batch_size", "1",
-                    "--omit_AAs", "C"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
-    return outdir / "seqs"
-
-
-def main():
+def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--pdbdir", required=True)
     ap.add_argument("--out", default="runs/f11/rfd_seqs.csv")
     ap.add_argument("--work", default="runs/f11/mpnn")
     ap.add_argument("--nseq", type=int, default=2)
     ap.add_argument("--temp", type=float, default=0.1)
-    a = ap.parse_args()
-    # stage only binder+target pdbs (RFd writes des_0.pdb etc.)
-    stage = Path(a.work) / "pdb"; stage.mkdir(parents=True, exist_ok=True)
-    pdbs = sorted(glob.glob(f"{a.pdbdir}/des_*.pdb"))
-    for p in pdbs:
-        shutil.copy(p, stage / Path(p).name)
+    ap.add_argument("--design-chain", default="B")
+    ap.add_argument("--model-type", default="protein_mpnn")
+    ap.add_argument("--omit-aas", default="C")
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+
+    dry = pd.is_dry_run(args.dry_run)
+    pdbs = sorted(glob.glob(f"{args.pdbdir}/des_*.pdb")) or sorted(glob.glob(f"{args.pdbdir}/*.pdb"))
     if not pdbs:
-        print(f"no des_*.pdb in {a.pdbdir}"); return
-    seqdir = run_dir(stage, a.work, a.nseq, a.temp)
-    rows = []
-    for fa in sorted(glob.glob(f"{seqdir}/*.fa")):
-        rec = list(open(fa)); base = Path(fa).stem
-        k = 0
-        for i in range(2, len(rec), 2):  # skip native (record 0), take designs
-            parts = rec[i + 1].strip().split("/")
-            seq = (parts[1] if len(parts) > 1 else parts[0]).strip()  # chain B = designed binder
-            rows.append((f"{base}_mpnn{k}", seq)); k += 1
-    w = csv.writer(open(a.out, "w")); w.writerow(["name", "sequence"])
-    for n, s in rows:
-        w.writerow([n, s])
-    print(f"[mpnn_rfd] {len(pdbs)} backbones -> {len(rows)} seqs -> {a.out}")
+        print(f"no *.pdb in {args.pdbdir}")
+        return
+
+    rows: list[tuple[str, str]] = []
+    for p in pdbs:
+        base = Path(p).stem
+        ref = pd.structure_ref(p, dry_run=dry)
+        job = pd.submit_and_wait(
+            model="ligandmpnn",
+            input_data={
+                "structure": ref,
+                "mode": "design",
+                "model_type": args.model_type,
+                "chains_to_design": [args.design_chain],
+                "omit_aa": args.omit_aas,
+            },
+            model_options={
+                "num_designs": args.nseq,
+                "temperature": args.temp,
+                "seed": 37,
+            },
+            dry_run=dry,
+        )
+        if dry:
+            continue
+        designs = (job.get("output") or {}).get("designs") or []
+        for k, d in enumerate(designs):
+            seq = str(d.get("sequence") or "").strip()
+            if ":" in seq:
+                seq = seq.split(":")[-1].strip()
+            if seq:
+                rows.append((f"{base}_mpnn{k}", seq))
+
+    if dry:
+        return
+
+    outp = Path(args.out)
+    outp.parent.mkdir(parents=True, exist_ok=True)
+    with outp.open("w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["name", "sequence"])
+        for n, s in rows:
+            w.writerow([n, s])
+    print(f"[mpnn_rfd] {len(pdbs)} backbones -> {len(rows)} seqs -> {outp}")
 
 
 if __name__ == "__main__":
