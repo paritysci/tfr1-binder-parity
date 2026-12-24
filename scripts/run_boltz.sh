@@ -7,15 +7,14 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 IN=${1:?yaml dir or csv}; OUT=${2:?out dir}; _GPUS=${3:-""}
 mkdir -p "$OUT"
-uv run python - "$IN" "$OUT" <<'PY'
+uv run python - "$IN" "$OUT" "$REPO" <<'PY'
 import csv, json, os, sys
 from pathlib import Path
 import yaml
 
-sys.path.insert(0, str(Path(__file__).resolve().parent) if "__file__" in globals() else "scripts")
+inp, outdir, repo = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+sys.path.insert(0, str(repo / "scripts"))
 import _parity_driver as pd
-
-inp, outdir = Path(sys.argv[1]), Path(sys.argv[2])
 dry = pd.is_dry_run()
 diff_samples = int(os.environ.get("DIFF_SAMPLES", "1"))
 msa_mode = "empty" if os.environ.get("NOMSA", "0") == "1" else "managed"
