@@ -27,7 +27,10 @@
 > | Binding gate | `af2-initial-guess` | `scripts/fold_af2ig.sh`, `scripts/af2ig_sharded.sh` |
 > | pKa / Wyman linkage | `propka3` | `scripts/propka_switch.py` |
 > | Two-state pH-switch MD | `openmm-relax` → `openmm-two-state-mmgbsa` | `scripts/openmm_two_state_switch.py` |
+> | Structural novelty & diversity | `foldseek` (+ local TM-score) | `scripts/novelty_struct.py`, `scripts/fold_diversity.py` |
+> | Autonomous full loop | All stages end-to-end | `scripts/run_autonomous_loop.py` (`--target-winners`, `--max-rounds`, `--max-budget`) |
 >
+> Note: `feature_list.json` and `progress.md` document the completed October 2026 upstream campaign. Start fresh Parity Compute runs in `runs/<campaign>/` via `scripts/run_autonomous_loop.py` or Parity MCP.
 > See [`docs/TOOLS.md`](docs/TOOLS.md), [`AGENTS.md`](AGENTS.md), and [`CLAUDE.md`](CLAUDE.md) for details.
 > Every rewritten driver supports `--dry-run` / `DRY_RUN=1` to inspect exact payloads at $0 cost.
 

@@ -1,94 +1,134 @@
 #!/usr/bin/env python3
-"""Structural-novelty oracle: fold each binder SEQUENCE single-sequence (classic ESMFold facebook/esmfold_v1,
-as the Adaptyv/Proteinbase portal does) then Foldseek TMalign-mode max-TM vs PDB. The structure axis is the
-novelty discriminator for de-novo binders (sequence axis is trivially novel). Complex-derived structures read
-~0.1 high and can't resolve the boundary (lesson-portal-novelty-structural-calibrate-oracle) -> must fold the
-bare sequence.
+"""Structural novelty gate vs RCSB PDB via Parity Compute (`foldseek` + `esmfold-v1`).
 
-Calibration (EGFR portal ground truth, classic ESMFold): single-seq max-TM ~0.89 is the 3-vs-2 boundary.
-Here: <0.80 structurally novel (safe), 0.80-0.90 borderline, >0.90 likely fails the structure axis. Helical
-bundles often cap at 3/4 (pass) via the 2 sequence axes even when structure-TM is high, but a clean low TM is
-strictly safer -> prefer low-TM designs.
+Folds any missing monomer sequences via Parity `esmfold-v1`, then queries Parity
+`foldseek` (`database="pdb"`, `alignment_type="tmalign"`) in chunks of up to 16
+structures. Flags designs whose max TM-score < `--tm-threshold` (default 0.70)
+and whose top hit is not in the TfR1 no-fly list (6WRV, 3DS1, 7Z3T, 8B7T).
 
-Usage: CUDA_VISIBLE_DEVICES=N novelty_struct.py --seqs <csv name,sequence> --out runs/f09/novelty.csv
-       [--struct-dir runs/f09/esmfold] [--pdb tools/foldseek_pdb/pdb]
+Usage:
+  novelty_struct.py --seqs <csv name,sequence> --out <novelty.csv>
+                    [--struct-dir <dir>] [--tm-threshold 0.7] [--dry-run]
 """
-import argparse, csv, os, glob, subprocess, warnings
-warnings.filterwarnings("ignore")
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FS = f"{REPO}/tools/foldseek/bin/foldseek"
+from __future__ import annotations
+
+import argparse
+import csv
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _parity_driver as pd
+
+NO_FLY_PDB_IDS = frozenset({"6WRV", "3DS1", "7Z3T", "8B7T"})
+FOLDSEEK_CHUNK = 16
 
 
-def fold(seqs, struct_dir):
-    os.makedirs(struct_dir, exist_ok=True)
-    todo = {n: s for n, s in seqs.items() if not os.path.exists(f"{struct_dir}/{n}.pdb")}
-    if not todo:
-        print(f"[fold] all {len(seqs)} present"); return
-    import torch
-    from transformers import AutoTokenizer, EsmForProteinFolding
-    print(f"[fold] loading facebook/esmfold_v1 ({len(todo)} to fold)...", flush=True)
-    tok = AutoTokenizer.from_pretrained("facebook/esmfold_v1")
-    model = EsmForProteinFolding.from_pretrained("facebook/esmfold_v1", low_cpu_mem_usage=True).cuda().eval()
-    model.esm = model.esm.half()
-    torch.backends.cuda.matmul.allow_tf32 = True
-    for n, s in todo.items():
-        try:
-            with torch.no_grad():
-                out = model.infer_pdb(s)
-            open(f"{struct_dir}/{n}.pdb", "w").write(out)
-            print(f"  folded {n} ({len(s)}aa)", flush=True)
-        except Exception as e:
-            print(f"  FAIL {n}: {e}", flush=True)
+def _ensure_monomers_folded(
+    seqs: list[tuple[str, str]],
+    struct_dir: Path,
+    dry: bool,
+) -> list[tuple[str, Path]]:
+    struct_dir.mkdir(parents=True, exist_ok=True)
+    missing = [(n, s) for n, s in seqs if not (struct_dir / f"{n}.pdb").is_file()]
+    if missing and not dry:
+        tmp_csv = struct_dir / "_missing_for_esmfold.csv"
+        with tmp_csv.open("w", encoding="utf-8", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["name", "sequence"])
+            w.writerows(missing)
+        subprocess.run(
+            [sys.executable, str(Path(__file__).resolve().parent / "esmfold_monomer.py"), str(tmp_csv), str(struct_dir)],
+            check=True,
+        )
+        tmp_csv.unlink(missing_ok=True)
+    pairs: list[tuple[str, Path]] = []
+    for n, _ in seqs:
+        p = struct_dir / f"{n}.pdb"
+        if p.is_file() or dry:
+            pairs.append((n, p))
+    return pairs
 
 
-def max_tm(pdb, pdbdb, tmp):
-    m8 = f"{tmp}/{os.path.basename(pdb)}.m8"
-    subprocess.run([FS, "easy-search", pdb, pdbdb, m8, f"{tmp}/t",
-                    "--alignment-type", "1", "--tmscore-threshold", "0.0",
-                    "--format-output", "query,target,alntmscore", "-v", "0"],
-                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    best, hit = 0.0, ""
-    for ln in open(m8):
-        p = ln.rstrip("\n").split("\t")
-        if len(p) >= 3:
-            try:
-                tm = float(p[2])
-            except ValueError:
-                continue
-            if tm > best:
-                best, hit = tm, p[1]
-    return best, hit
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Structural novelty check via Parity Compute foldseek.")
+    ap.add_argument("--seqs", required=True, help="CSV with name and sequence columns.")
+    ap.add_argument("--out", default="runs/novelty.csv")
+    ap.add_argument("--struct-dir", default="runs/esmfold")
+    ap.add_argument("--tm-threshold", type=float, default=0.7)
+    ap.add_argument("--max-seqs", type=int, default=20)
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
 
+    dry = pd.is_dry_run(args.dry_run)
+    seqs = [
+        ((r.get("name") or r.get("design_id") or "").strip(), (r.get("sequence") or "").split(":")[0].strip().upper())
+        for r in csv.DictReader(open(args.seqs, encoding="utf-8"))
+        if (r.get("sequence") or "").strip()
+    ]
+    seqs = [(n, s) for n, s in seqs if n and s]
+    if not seqs:
+        raise SystemExit(f"No sequences found in {args.seqs}")
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--seqs", required=True)
-    ap.add_argument("--out", default="runs/f09/novelty.csv")
-    ap.add_argument("--struct-dir", default="runs/f09/esmfold")
-    ap.add_argument("--pdb", default=f"{REPO}/tools/foldseek_pdb/pdb")
-    a = ap.parse_args()
-    seqs = {}
-    for r in csv.DictReader(open(a.seqs)):
-        n = r.get("name") or r.get("design")
-        s = (r.get("sequence") or r.get("seq") or "").split(":")[0].strip().upper()
-        if n and s:
-            seqs[n] = s
-    fold(seqs, a.struct_dir)
-    tmp = f"{a.struct_dir}/fs_tmp"; os.makedirs(tmp, exist_ok=True)
-    rows = []
-    for n in seqs:
-        pdb = f"{a.struct_dir}/{n}.pdb"
-        if not os.path.exists(pdb):
+    pairs = _ensure_monomers_folded(seqs, Path(args.struct_dir), dry)
+    rows: list[dict[str, object]] = []
+    for i in range(0, len(pairs), FOLDSEEK_CHUNK):
+        chunk = pairs[i : i + FOLDSEEK_CHUNK]
+        items = []
+        for n, p in chunk:
+            if dry and not p.is_file():
+                ref = {"uri": f"parity://uploads/dryrun_{n}.pdb"}
+            else:
+                ref = pd.structure_ref(p, dry_run=dry)
+            items.append({"id": n, "structure": ref})
+        job = pd.submit_and_wait(
+            model="foldseek",
+            input_data={"structures": items, "database": "pdb"},
+            model_options={
+                "alignment_type": "tmalign",
+                "max_seqs": args.max_seqs,
+                "tmalign_fast": True,
+            },
+            dry_run=dry,
+        )
+        if dry:
             continue
-        tm, hit = max_tm(pdb, a.pdb, tmp)
-        verdict = "novel" if tm < 0.80 else ("borderline" if tm < 0.90 else "risk")
-        rows.append((n, round(tm, 3), hit, verdict))
-        print(f"{n:30} maxTM={tm:.3f} {verdict:10} {hit}")
-    rows.sort(key=lambda r: r[1])
-    w = csv.writer(open(a.out, "w")); w.writerow(["name", "singleseq_maxTM_pdb", "top_hit", "verdict"])
-    for r in rows:
-        w.writerow(r)
-    print(f"[novelty] {len(rows)} -> {a.out}  (novel<0.80 | borderline<0.90 | risk>=0.90)")
+        out = job.get("output") or {}
+        by_id = {str(q.get("query_id")): q for q in out.get("queries") or []}
+        for n, _ in chunk:
+            q = by_id.get(n) or {}
+            hits = q.get("hits") or []
+            top = hits[0] if hits else {}
+            max_tm = float(q.get("max_tm_score") or 0.0)
+            if top:
+                max_tm = max(max_tm, float(top.get("alntmscore") or 0.0), float(top.get("qtmscore") or 0.0))
+            top_pdb = str(top.get("pdb_id") or "").upper()
+            max_pident = max((float(h.get("pident") or 0.0) for h in hits), default=0.0)
+            novel = (max_tm < args.tm_threshold) and (top_pdb not in NO_FLY_PDB_IDS)
+            rows.append(
+                {
+                    "name": n,
+                    "top_pdb_id": top_pdb,
+                    "max_tm": round(max_tm, 4),
+                    "max_pident": round(max_pident, 2),
+                    "hit_count": int(q.get("hit_count") or len(hits)),
+                    "novelty_pass": novel,
+                }
+            )
+
+    if dry:
+        return
+
+    outp = Path(args.out)
+    outp.parent.mkdir(parents=True, exist_ok=True)
+    cols = ["name", "top_pdb_id", "max_tm", "max_pident", "hit_count", "novelty_pass"]
+    with outp.open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=cols)
+        w.writeheader()
+        w.writerows(rows)
+    n_pass = sum(1 for r in rows if r["novelty_pass"])
+    print(f"[novelty_struct] {n_pass}/{len(rows)} novel (max_tm<{args.tm_threshold}) -> {outp}")
 
 
 if __name__ == "__main__":

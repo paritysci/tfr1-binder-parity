@@ -28,6 +28,10 @@ REWRITTEN_CORE_DRIVERS = [
     "scripts/esmfold_monomer.py",
     "scripts/propka_switch.py",
     "scripts/openmm_two_state_switch.py",
+    "scripts/novelty_struct.py",
+    "scripts/fold_diversity.py",
+    "scripts/install_switch.sh",
+    "scripts/run_autonomous_loop.py",
 ]
 
 
@@ -40,7 +44,7 @@ def test_mcp_config_points_to_parity_endpoint() -> None:
 
 
 def test_core_drivers_have_no_hardcoded_local_gpu_paths() -> None:
-    forbidden = ["/home/prachh", "CUDA_VISIBLE_DEVICES", "third_party/boltzgen", ".venv-boltz", ".venv-chai"]
+    forbidden = ["/home/prachh", "CUDA_VISIBLE_DEVICES", "third_party/boltzgen", ".venv-boltz", ".venv-chai", "tools/foldseek/bin/foldseek"]
     for rel in REWRITTEN_CORE_DRIVERS:
         text = (REPO / rel).read_text(encoding="utf-8")
         for token in forbidden:
@@ -160,5 +164,33 @@ def test_python_and_shell_drivers_dry_run_valid_payloads(tmp_path: Path) -> None
         "run_protenix_tfr1.sh",
         "fold_af2ig.sh",
         "af2ig_sharded.sh",
+        "install_switch.sh",
     ]:
         subprocess.run(["bash", "-n", str(SCRIPTS / sh)], check=True)
+
+
+def test_gemmi_scipy_and_loop_dry_run(tmp_path: Path) -> None:
+    import gemmi  # noqa: F401
+    import scipy  # noqa: F401
+
+    seq_csv = tmp_path / "seqs.csv"
+    seq_csv.write_text("name,sequence\ncand_1,MKTAYIAKQRQISFVKSHFSRQ\n", encoding="utf-8")
+    env = {**os.environ, "DRY_RUN": "1"}
+
+    r_nov = subprocess.run(
+        [sys.executable, str(SCRIPTS / "novelty_struct.py"), "--seqs", str(seq_csv), "--out", str(tmp_path / "nov.csv"), "--struct-dir", str(tmp_path / "esm"), "--dry-run"],
+        capture_output=True,
+        text=True,
+        check=True,
+        env=env,
+    )
+    assert '"model": "foldseek"' in r_nov.stdout
+
+    r_loop = subprocess.run(
+        [sys.executable, str(SCRIPTS / "run_autonomous_loop.py"), "--out-dir", str(tmp_path / "loop"), "--max-rounds", "1", "--dry-run"],
+        capture_output=True,
+        text=True,
+        check=True,
+        env=env,
+    )
+    assert "dry-run validated pipeline stages cleanly" in r_loop.stdout

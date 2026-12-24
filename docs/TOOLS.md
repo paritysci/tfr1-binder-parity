@@ -23,6 +23,10 @@ This fork replaces all local 8× H100 venvs, weight caches, and CUDA driver pins
 | **Monomer fold — ESMFold v1** | `esmfold-v1` | `scripts/esmfold_monomer.py` | Single-sequence monomer PDB + mean CA pLDDT |
 | **pKa / Wyman linkage** | `propka3` (also `pkai`) | `scripts/propka_switch.py` | Complex vs free-binder His pKa + trapezoidal Wyman `ddg_pH` |
 | **Relax & Two-State Physics** | `openmm-relax`, `openmm-two-state-mmgbsa` | `scripts/openmm_two_state_switch.py` | In-process Amber14/GBn2 dual-pH (7.4 vs 6.0) `ddg_bind_kcal_mol` & `switch_direction` |
+| **Structural novelty** | `foldseek` (+ `esmfold-v1`) | `scripts/novelty_struct.py` | Queries RCSB PDB via TM-align; enforces TfR1 no-fly list |
+| **Fold diversity clustering** | local CPU (`gemmi` + `numpy`) | `scripts/fold_diversity.py` | Pairwise Kabsch TM-score greedy clustering |
+| **Buried-His switch installer** | local CPU (`gemmi` + `numpy`) | `scripts/install_switch.sh` | Scans buried K/R cations & emits 2–3 His combos |
+| **Autonomous outer loop** | All stages above | `scripts/run_autonomous_loop.py` | Self-looping runner with `--target-winners`, `--max-rounds`, `--max-budget`, `--dry-run` |
 
 ## Quick Usage
 

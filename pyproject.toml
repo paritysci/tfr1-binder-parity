@@ -12,6 +12,7 @@ dependencies = [
     "anthropic>=1.9.0",
     "biopython>=1.88",
     "freesasa>=2.2.1",
+    "gemmi>=0.7.0",
     "numpy>=2.5.3",
     "pandas>=3.0.6",
     "parity-cli>=0.1.0",
@@ -19,6 +20,7 @@ dependencies = [
     "propka>=3.5.1",
     "pyyaml>=6.0.3",
     "requests>=2.34.2",
+    "scipy>=1.14.0",
     "tqdm>=4.70.1",
 ]
 

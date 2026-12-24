@@ -21,6 +21,9 @@ Anthropic × Adaptyv 2026, **Challenge 4** (Track 2/3, ≤20 designs). Target/ep
    - Interactive agent: connect to **Parity MCP** (`https://mcp.paritysci.com`, `.mcp.json`, OAuth 2.1).
    - Scripts / CLI: copy `.env.example` → `.env` and set `PARITY_API_KEY`.
 3. Read `configs/target.yaml` and `docs/TOOLS.md` before launching sweeps.
+   Note: `feature_list.json` and `progress.md` record the **historical October 2026 upstream campaign**
+   (already submitted). For a new Parity Compute campaign, write outputs under `runs/<campaign_name>/`
+   and run `uv run python scripts/run_autonomous_loop.py` or drive stages interactively via Parity MCP.
 
 ## Invariants (do not violate)
 

@@ -46,6 +46,10 @@ if [[ "${1:-}" == "--tools" ]]; then
   echo "  esmfold_monomer.py         -> esmfold-v1"
   echo "  propka_switch.py           -> propka3"
   echo "  openmm_two_state_switch.py -> openmm-relax + openmm-two-state-mmgbsa"
+  echo "  novelty_struct.py          -> foldseek (+ esmfold-v1)"
+  echo "  fold_diversity.py          -> local CPU (gemmi + numpy)"
+  echo "  install_switch.sh          -> local CPU (gemmi + numpy)"
+  echo "  run_autonomous_loop.py     -> full self-looping pipeline"
   echo "See docs/TOOLS.md for full details."
 fi
 
