@@ -1,4 +1,39 @@
-# anthropic-adaptyv-2026-tfr1
+# tfr1-binder-parity
+
+> **Running on Parity Compute (MCP + `parity-cli`) — Zero Local GPUs Required**
+>
+> This fork adapts [`Vijayavallabh/anthropic-adaptyv-2026-tfr1`](https://github.com/Vijayavallabh/anthropic-adaptyv-2026-tfr1) to run all design, folding, pKa, and two-state MM/GBSA stages on **Parity Compute** instead of local 8× H100 GPUs and conda environments.
+> All original TfR1 scientific invariants, target structures, and archived v14–v27 submission records are preserved intact.
+>
+> ### Quickstart (3 steps)
+>
+> ```bash
+> # 1. Sync environment (installs parity-cli>=0.1.0), run unit tests, and print model mapping
+> ./init.sh --tools
+>
+> # 2. Connect your AI agent (Claude Code / Cursor / Antigravity) to Parity MCP
+> #    Preconfigured in .mcp.json -> https://mcp.paritysci.com (OAuth 2.1)
+>
+> # 3. Set PARITY_API_KEY for reproducible CLI/script sweeps
+> cp .env.example .env && export PARITY_API_KEY="lgc_..."
+> ```
+>
+> | Stage | Parity Model ID | Driver Script |
+> |---|---|---|
+> | Backbone generation | `rfdiffusion`, `boltzgen`, `genie3` | `scripts/gen_rfd1.sh`, `scripts/gen_boltzgen.sh`, `scripts/gen_genie3_tfr1.sh` |
+> | Sequence design | `ligandmpnn` | `scripts/mpnn_rfd.py` |
+> | Monomer fold | `esmfold-v1` | `scripts/esmfold_monomer.py` |
+> | Complex co-fold | `boltz-2`, `chai-1`, `protenix-v1` | `scripts/run_boltz.sh`, `scripts/run_chai.sh`, `scripts/run_protenix_tfr1.sh` |
+> | Binding gate | `af2-initial-guess` | `scripts/fold_af2ig.sh`, `scripts/af2ig_sharded.sh` |
+> | pKa / Wyman linkage | `propka3` | `scripts/propka_switch.py` |
+> | Two-state pH-switch MD | `openmm-relax` → `openmm-two-state-mmgbsa` | `scripts/openmm_two_state_switch.py` |
+>
+> See [`docs/TOOLS.md`](docs/TOOLS.md), [`AGENTS.md`](AGENTS.md), and [`CLAUDE.md`](CLAUDE.md) for details.
+> Every rewritten driver supports `--dry-run` / `DRY_RUN=1` to inspect exact payloads at $0 cost.
+
+---
+
+_Original upstream documentation below:_
 
 De-novo **conditional (pH-switch) binders for human TfR1 / CD71** — Anthropic × Adaptyv 2026
 Protein Design Competition, **Challenge 4**. Designs bind human TfR1 at **pH 7.4** and release at
